@@ -1,0 +1,19 @@
+"""Пакет с роутерами aiogram (по одному файлу на команду/группу команд)."""
+
+from aiogram import Router
+
+from . import add, common, delete, list_reminders
+
+
+def get_main_router() -> Router:
+    """Собирает все роутеры в один корневой и возвращает его."""
+    root = Router(name="root")
+    # Порядок важен только если хендлеры пересекаются по фильтрам.
+    root.include_router(common.router)
+    root.include_router(add.router)
+    root.include_router(list_reminders.router)
+    root.include_router(delete.router)
+    return root
+
+
+__all__ = ["get_main_router"]
