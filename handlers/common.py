@@ -11,11 +11,13 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from config import DATETIME_HINT, TZ
+from config import DATETIME_HINT, TZ, WEBAPP_URL
 from database import upsert_user
 
 router = Router(name="common")
 
+
+_APP_HELP_LINE = "• /app — создать напоминание через мини-приложение\n" if WEBAPP_URL else ""
 
 HELP_TEXT = (
     "<b>Бот «Напоминалки»</b>\n\n"
@@ -23,6 +25,7 @@ HELP_TEXT = (
     f"<b>{TZ.key}</b>.\n\n"
     "<b>Команды:</b>\n"
     "• /add — создать напоминание (введёте дату/время, потом текст)\n"
+    f"{_APP_HELP_LINE}"
     "• /list — список ваших активных напоминаний\n"
     "• /del &lt;ID&gt; — удалить напоминание по ID из /list\n"
     "• /repeat — как часто повторять неподтверждённые\n"

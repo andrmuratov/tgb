@@ -71,3 +71,13 @@ SCHEDULER_INTERVAL_SECONDS: int = 30
 DEFAULT_REPEAT_MINUTES: int = 5
 MIN_REPEAT_MINUTES: int = 1
 MAX_REPEAT_MINUTES: int = 1440  # сутки
+
+# URL Telegram Mini App, который бот предлагает по /app. Опциональный —
+# если оператор не настроил, /app просто скажет «не настроено».
+# Telegram требует, чтобы URL был https://, иначе клиент откажется его открыть.
+WEBAPP_URL: str | None = (os.getenv("WEBAPP_URL") or "").strip() or None
+if WEBAPP_URL and not WEBAPP_URL.startswith("https://"):
+    raise RuntimeError(
+        f"WEBAPP_URL должен начинаться с https:// (сейчас: {WEBAPP_URL!r}). "
+        "Telegram не открывает Mini Apps по http/без TLS."
+    )

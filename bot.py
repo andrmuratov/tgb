@@ -19,24 +19,34 @@ from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 
-from config import BOT_TOKEN
+from config import BOT_TOKEN, WEBAPP_URL
 from database import init_db
 from handlers import get_main_router
 from scheduler import setup_scheduler
 
 
-# Команды, которые Telegram покажет в меню «/» рядом с полем ввода.
-# Порядок именно такой, каким он отображается у пользователя.
-BOT_COMMANDS: list[BotCommand] = [
-    BotCommand(command="add",    description="Создать напоминание"),
-    BotCommand(command="list",   description="Список активных напоминаний"),
-    BotCommand(command="del",    description="Удалить напоминание по ID"),
-    BotCommand(command="repeat", description="Интервал повторов непрочитанных"),
-    BotCommand(command="info",   description="О боте и авторе"),
-    BotCommand(command="help",   description="Справка по командам"),
-    BotCommand(command="cancel", description="Прервать текущий ввод"),
-    BotCommand(command="start",  description="Перезапуск / приветствие"),
-]
+def _build_bot_commands() -> list[BotCommand]:
+    """Команды для меню «/». /app показываем только если WEBAPP_URL настроен."""
+    cmds: list[BotCommand] = [
+        BotCommand(command="add",    description="Создать напоминание"),
+        BotCommand(command="list",   description="Список активных напоминаний"),
+        BotCommand(command="del",    description="Удалить напоминание по ID"),
+        BotCommand(command="repeat", description="Интервал повторов непрочитанных"),
+    ]
+    if WEBAPP_URL:
+        cmds.append(BotCommand(
+            command="app", description="Открыть мини-приложение",
+        ))
+    cmds.extend([
+        BotCommand(command="info",   description="О боте и авторе"),
+        BotCommand(command="help",   description="Справка по командам"),
+        BotCommand(command="cancel", description="Прервать текущий ввод"),
+        BotCommand(command="start",  description="Перезапуск / приветствие"),
+    ])
+    return cmds
+
+
+BOT_COMMANDS: list[BotCommand] = _build_bot_commands()
 
 
 def _configure_logging() -> None:

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Создать напоминание</title>
+    <!-- Официальный SDK Telegram Mini Apps. Подключаем синхронно: tg-объект
+         нужен сразу при загрузке (он отдаёт нам тему/initData). -->
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+    <main class="card">
+        <h1>📝 Новое напоминание</h1>
+
+        <form id="form" novalidate>
+            <label class="field">
+                <span class="label">Дата</span>
+                <input id="date" name="date" type="date" required autocomplete="off" />
+            </label>
+
+            <label class="field">
+                <span class="label">Время</span>
+                <input id="time" name="time" type="time" required autocomplete="off" />
+            </label>
+
+            <label class="field">
+                <span class="label">Текст напоминания</span>
+                <textarea id="text" name="text" rows="3" required maxlength="1000"
+                          placeholder="Например, «забрать посылку из пункта выдачи»"></textarea>
+                <span class="counter"><span id="counter">0</span> / 1000</span>
+            </label>
+
+            <p id="error" class="error" hidden></p>
+
+            <button id="submit" type="submit" class="primary">Создать</button>
+            <button id="cancel" type="button" class="secondary">Отмена</button>
+        </form>
+
+        <p class="hint">
+            После создания мини-приложение закроется и в чате появится
+            подтверждение от бота. Дата/время будет интерпретировано
+            в часовом поясе бота.
+        </p>
+    </main>
+
+    <script src="./app.js"></script>
+</body>
+</html>

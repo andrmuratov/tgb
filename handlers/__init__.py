@@ -2,7 +2,7 @@
 
 from aiogram import Router
 
-from . import ack, add, common, delete, list_reminders, repeat
+from . import ack, add, common, delete, list_reminders, repeat, webapp
 
 
 def get_main_router() -> Router:
@@ -14,6 +14,7 @@ def get_main_router() -> Router:
     root.include_router(list_reminders.router)
     root.include_router(delete.router)
     root.include_router(repeat.router)
+    root.include_router(webapp.router)
     root.include_router(ack.router)
     return root
 
