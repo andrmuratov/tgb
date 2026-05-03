@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from html import escape
+
 from aiogram import Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -36,7 +38,9 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     if message.from_user is not None:
         upsert_user(message.from_user.id, message.from_user.username)
 
-    name = message.from_user.full_name if message.from_user else "друг"
+    # full_name приходит из Telegram (first_name + last_name) и может содержать
+    # <, >, &, поэтому экранируем перед вставкой в HTML-сообщение.
+    name = escape(message.from_user.full_name) if message.from_user else "друг"
     await message.answer(
         f"Привет, {name}! 👋\n\n{HELP_TEXT}",
     )
