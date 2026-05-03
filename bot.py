@@ -31,6 +31,7 @@ BOT_COMMANDS: list[BotCommand] = [
     BotCommand(command="add",    description="Создать напоминание"),
     BotCommand(command="list",   description="Список активных напоминаний"),
     BotCommand(command="del",    description="Удалить напоминание по ID"),
+    BotCommand(command="repeat", description="Интервал повторов непрочитанных"),
     BotCommand(command="info",   description="О боте и авторе"),
     BotCommand(command="help",   description="Справка по командам"),
     BotCommand(command="cancel", description="Прервать текущий ввод"),

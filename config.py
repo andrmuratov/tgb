@@ -41,13 +41,18 @@ if not BOT_TOKEN:
     )
 
 # Часовой пояс, в котором пользователь вводит дату/время.
-# Чтобы изменить — поправьте TZ в .env (например, TZ=UTC или TZ=Asia/Almaty).
-_TZ_NAME: str = os.getenv("TZ", "Europe/Moscow")
+#
+# Имя переменной «своё» (BOT_TZ), а не стандартное POSIX-«TZ» — потому что
+# TZ часто уже прописана в окружении (Docker, cloud-VM в UTC и т.п.). load_dotenv
+# по умолчанию не перебивает системные переменные, и настройка из .env может быть
+# молча проигнорирована.
+# Чтобы изменить — пропишите BOT_TZ в .env (например, BOT_TZ=UTC или BOT_TZ=Asia/Almaty).
+_TZ_NAME: str = os.getenv("BOT_TZ", "Europe/Moscow")
 try:
     TZ: ZoneInfo = ZoneInfo(_TZ_NAME)
 except Exception as exc:  # pragma: no cover
     raise RuntimeError(
-        f"Некорректное значение TZ='{_TZ_NAME}'. "
+        f"Некорректное значение BOT_TZ='{_TZ_NAME}'. "
         f"Используйте имя из tz database (например, Europe/Moscow, UTC). "
         f"Подробности: {exc}"
     ) from exc
@@ -58,3 +63,11 @@ DATETIME_HINT: str = "ДД.ММ.ГГГГ ЧЧ:ММ (например, 31.12.2026
 
 # Как часто фоновый планировщик проверяет, не пора ли отправить напоминание.
 SCHEDULER_INTERVAL_SECONDS: int = 30
+
+# Повторная отправка неподтверждённых напоминаний.
+# 0 = не повторять (отправить один раз и ждать /del), любое значение в
+# [MIN_REPEAT_MINUTES, MAX_REPEAT_MINUTES] — раз в столько минут до тех пор,
+# пока пользователь не нажмёт «✅ Прочитал».
+DEFAULT_REPEAT_MINUTES: int = 5
+MIN_REPEAT_MINUTES: int = 1
+MAX_REPEAT_MINUTES: int = 1440  # сутки

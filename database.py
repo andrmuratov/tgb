@@ -1,10 +1,8 @@
 """
 Слой работы с базой данных SQLite.
 
-Все запросы выполняются через aiosqlite-совместимый стиль, но мы используем
-обычный синхронный sqlite3 в run_in_executor — этого более чем достаточно для
-бота с одним пользователем-инстансом и небольшой нагрузкой. На PythonAnywhere
-free-плана это работает корректно.
+Используем синхронный sqlite3 — для бота с лёгкой нагрузкой этого достаточно
+(на PythonAnywhere free-плана работает корректно).
 
 Время в БД храним как UTC ISO-8601 строку, чтобы не зависеть от настроек
 сервера. Преобразование в локальную TZ выполняется на уровне форматирования.
@@ -18,18 +16,26 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
-from config import DB_PATH
+from config import DB_PATH, DEFAULT_REPEAT_MINUTES
 
 
 class Reminder(NamedTuple):
-    """Одна запись о напоминании."""
+    """Одна запись о напоминании (без джойна с users)."""
 
     id: int
     user_id: int
     chat_id: int
     remind_at_utc: datetime  # tz-aware, UTC
     text: str
-    is_done: bool
+    last_sent_at_utc: datetime | None
+    acknowledged_at_utc: datetime | None
+
+
+class DueReminder(NamedTuple):
+    """Кандидат на отправку: Reminder + интервал повтора пользователя."""
+
+    reminder: Reminder
+    repeat_interval_minutes: int
 
 
 # ---------------------------------------------------------------------------
@@ -38,8 +44,8 @@ class Reminder(NamedTuple):
 @contextmanager
 def _connect(db_path: Path = DB_PATH) -> Iterator[sqlite3.Connection]:
     """Открывает соединение к SQLite, гарантирует commit/close."""
-    # check_same_thread=False, потому что aiogram + APScheduler могут вызывать
-    # запросы из разных потоков executor'а.
+    # check_same_thread=False — aiogram + APScheduler могут вызывать запросы
+    # из разных потоков executor'а.
     conn = sqlite3.connect(
         db_path,
         detect_types=sqlite3.PARSE_DECLTYPES,
@@ -53,15 +59,30 @@ def _connect(db_path: Path = DB_PATH) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _add_column_if_missing(
+    conn: sqlite3.Connection,
+    table: str,
+    column: str,
+    declaration: str,
+) -> None:
+    """Идемпотентная мини-миграция: ALTER TABLE ADD COLUMN если колонки нет."""
+    cur = conn.execute(f"PRAGMA table_info({table})")
+    existing = {row["name"] for row in cur.fetchall()}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+
+
 def init_db() -> None:
-    """Создаёт таблицы, если их ещё нет. Вызывается один раз при старте."""
+    """Создаёт таблицы и индексы; идемпотентно догоняет схему до актуальной."""
     with _connect() as conn:
+        # Базовая схема (создаётся при первом запуске).
         conn.executescript(
-            """
+            f"""
             CREATE TABLE IF NOT EXISTS users (
                 user_id     INTEGER PRIMARY KEY,
                 username    TEXT,
-                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+                created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+                repeat_interval_minutes INTEGER NOT NULL DEFAULT {DEFAULT_REPEAT_MINUTES}
             );
 
             CREATE TABLE IF NOT EXISTS reminders (
@@ -71,14 +92,29 @@ def init_db() -> None:
                 remind_at_utc   TEXT    NOT NULL,
                 text            TEXT    NOT NULL,
                 is_done         INTEGER NOT NULL DEFAULT 0,
-                created_at      TEXT    NOT NULL DEFAULT (datetime('now'))
+                created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
+                last_sent_at_utc      TEXT,
+                acknowledged_at_utc   TEXT
             );
+            """
+        )
 
-            CREATE INDEX IF NOT EXISTS idx_reminders_pending
-                ON reminders (is_done, remind_at_utc);
+        # Миграция для тех, кто запускал бот на старой схеме.
+        _add_column_if_missing(
+            conn, "users", "repeat_interval_minutes",
+            f"INTEGER NOT NULL DEFAULT {DEFAULT_REPEAT_MINUTES}",
+        )
+        _add_column_if_missing(conn, "reminders", "last_sent_at_utc", "TEXT")
+        _add_column_if_missing(conn, "reminders", "acknowledged_at_utc", "TEXT")
 
-            CREATE INDEX IF NOT EXISTS idx_reminders_user
-                ON reminders (user_id, is_done, remind_at_utc);
+        # Индексы под текущие запросы. CREATE INDEX IF NOT EXISTS — идемпотентно.
+        conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_reminders_send
+                ON reminders (acknowledged_at_utc, remind_at_utc);
+
+            CREATE INDEX IF NOT EXISTS idx_reminders_user_active
+                ON reminders (user_id, acknowledged_at_utc, remind_at_utc);
             """
         )
 
@@ -87,7 +123,7 @@ def init_db() -> None:
 # Пользователи
 # ---------------------------------------------------------------------------
 def upsert_user(user_id: int, username: str | None) -> None:
-    """Сохраняет/обновляет пользователя, чтобы знать, кто общался с ботом."""
+    """Сохраняет/обновляет пользователя (имя — только для удобства)."""
     with _connect() as conn:
         conn.execute(
             """
@@ -98,8 +134,34 @@ def upsert_user(user_id: int, username: str | None) -> None:
         )
 
 
+def get_repeat_interval(user_id: int) -> int:
+    """Возвращает интервал повтора для пользователя (минуты, 0 = без повторов)."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT repeat_interval_minutes FROM users WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    if row is None:
+        return DEFAULT_REPEAT_MINUTES
+    return int(row["repeat_interval_minutes"])
+
+
+def set_repeat_interval(user_id: int, minutes: int) -> None:
+    """Сохраняет интервал повтора (предполагается, что значение уже провалидировано)."""
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO users (user_id, repeat_interval_minutes)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE
+                SET repeat_interval_minutes = excluded.repeat_interval_minutes
+            """,
+            (user_id, minutes),
+        )
+
+
 # ---------------------------------------------------------------------------
-# Напоминания
+# Напоминания: создание и просмотр
 # ---------------------------------------------------------------------------
 def add_reminder(
     *,
@@ -123,28 +185,31 @@ def add_reminder(
 
 
 def list_active_reminders(user_id: int) -> list[Reminder]:
-    """Возвращает все будущие неотправленные напоминания пользователя."""
-    now_utc_iso = datetime.now(timezone.utc).isoformat()
+    """
+    Возвращает все «живые» напоминания пользователя — не подтверждённые им.
+
+    Сюда попадают и будущие, и просроченные неподтверждённые (бот их сейчас
+    повторяет, поэтому пользователю важно их видеть и иметь возможность
+    удалить через /del).
+    """
     with _connect() as conn:
         rows = conn.execute(
             """
-            SELECT id, user_id, chat_id, remind_at_utc, text, is_done
+            SELECT id, user_id, chat_id, remind_at_utc, text,
+                   last_sent_at_utc, acknowledged_at_utc
               FROM reminders
              WHERE user_id = ?
+               AND acknowledged_at_utc IS NULL
                AND is_done = 0
-               AND remind_at_utc >= ?
              ORDER BY remind_at_utc ASC
             """,
-            (user_id, now_utc_iso),
+            (user_id,),
         ).fetchall()
     return [_row_to_reminder(r) for r in rows]
 
 
 def delete_reminder(reminder_id: int, user_id: int) -> bool:
-    """
-    Удаляет напоминание, только если оно принадлежит этому пользователю.
-    Возвращает True, если что-то реально было удалено.
-    """
+    """Удаляет напоминание, только если оно принадлежит пользователю."""
     with _connect() as conn:
         cur = conn.execute(
             "DELETE FROM reminders WHERE id = ? AND user_id = ?",
@@ -153,51 +218,116 @@ def delete_reminder(reminder_id: int, user_id: int) -> bool:
         return cur.rowcount > 0
 
 
-def fetch_due_reminders(now_utc: datetime) -> list[Reminder]:
+# ---------------------------------------------------------------------------
+# Напоминания: жизненный цикл доставки
+# ---------------------------------------------------------------------------
+def fetch_due_for_send(now_utc: datetime) -> list[DueReminder]:
     """
-    Возвращает все напоминания, которые пора отправить (время <= now)
-    и которые ещё не помечены как выполненные.
+    Возвращает кандидатов на отправку: все неподтверждённые напоминания, у
+    которых `remind_at_utc <= now`. Решение «слать или ждать» с учётом
+    интервала повтора принимается уже в планировщике (так проще, чем тащить
+    арифметику с минутами в SQL и SQLite-датами).
     """
     assert now_utc.tzinfo is not None, "now_utc должен быть tz-aware"
     iso = now_utc.astimezone(timezone.utc).isoformat()
     with _connect() as conn:
         rows = conn.execute(
             """
-            SELECT id, user_id, chat_id, remind_at_utc, text, is_done
-              FROM reminders
-             WHERE is_done = 0
-               AND remind_at_utc <= ?
-             ORDER BY remind_at_utc ASC
+            SELECT r.id, r.user_id, r.chat_id, r.remind_at_utc, r.text,
+                   r.last_sent_at_utc, r.acknowledged_at_utc,
+                   COALESCE(u.repeat_interval_minutes, ?) AS repeat_interval_minutes
+              FROM reminders r
+              LEFT JOIN users u ON u.user_id = r.user_id
+             WHERE r.acknowledged_at_utc IS NULL
+               AND r.is_done = 0
+               AND r.remind_at_utc <= ?
+             ORDER BY r.remind_at_utc ASC
             """,
-            (iso,),
+            (DEFAULT_REPEAT_MINUTES, iso),
         ).fetchall()
-    return [_row_to_reminder(r) for r in rows]
+    result: list[DueReminder] = []
+    for row in rows:
+        result.append(
+            DueReminder(
+                reminder=_row_to_reminder(row),
+                repeat_interval_minutes=int(row["repeat_interval_minutes"]),
+            )
+        )
+    return result
 
 
-def mark_done(reminder_id: int) -> None:
-    """Помечает напоминание как отправленное (вместо физического удаления)."""
+def mark_sent(reminder_id: int, sent_at_utc: datetime) -> None:
+    """Запоминает время последней отправки — нужно для расчёта следующего повтора."""
+    assert sent_at_utc.tzinfo is not None, "sent_at_utc должен быть tz-aware"
+    iso = sent_at_utc.astimezone(timezone.utc).isoformat()
     with _connect() as conn:
         conn.execute(
-            "UPDATE reminders SET is_done = 1 WHERE id = ?",
-            (reminder_id,),
+            "UPDATE reminders SET last_sent_at_utc = ? WHERE id = ?",
+            (iso, reminder_id),
+        )
+
+
+def acknowledge_reminder(reminder_id: int, user_id: int) -> bool:
+    """
+    Помечает напоминание как «прочитано пользователем» — с проверкой
+    владения. Возвращает True, если запись была обновлена. Идемпотентно:
+    если уже подтверждено, ничего не делает и возвращает False.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            UPDATE reminders
+               SET acknowledged_at_utc = ?
+             WHERE id = ?
+               AND user_id = ?
+               AND acknowledged_at_utc IS NULL
+            """,
+            (now_iso, reminder_id, user_id),
+        )
+        return cur.rowcount > 0
+
+
+def acknowledge_reminder_unconditional(reminder_id: int) -> None:
+    """
+    Помечает напоминание как доставленное «системно» — например, когда
+    пользователь заблокировал бота и продолжать слать смысла нет. Без
+    проверки владения, но идемпотентно.
+    """
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            UPDATE reminders
+               SET acknowledged_at_utc = COALESCE(acknowledged_at_utc, ?)
+             WHERE id = ?
+            """,
+            (now_iso, reminder_id),
         )
 
 
 # ---------------------------------------------------------------------------
 # Вспомогательное
 # ---------------------------------------------------------------------------
-def _row_to_reminder(row: sqlite3.Row) -> Reminder:
-    """Превращает sqlite3.Row в типизированный Reminder."""
-    raw = row["remind_at_utc"]
-    # ISO-строка может прийти и без tzinfo (старые записи) — подстрахуемся.
-    dt = datetime.fromisoformat(raw)
+def _parse_utc(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    dt = datetime.fromisoformat(value)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _row_to_reminder(row: sqlite3.Row) -> Reminder:
+    """Превращает sqlite3.Row в типизированный Reminder."""
+    remind_at = _parse_utc(row["remind_at_utc"])
+    assert remind_at is not None, "remind_at_utc не может быть NULL"
     return Reminder(
         id=int(row["id"]),
         user_id=int(row["user_id"]),
         chat_id=int(row["chat_id"]),
-        remind_at_utc=dt,
+        remind_at_utc=remind_at,
         text=row["text"],
-        is_done=bool(row["is_done"]),
+        last_sent_at_utc=_parse_utc(row["last_sent_at_utc"]),
+        acknowledged_at_utc=_parse_utc(row["acknowledged_at_utc"]),
     )

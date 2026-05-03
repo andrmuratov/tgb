@@ -13,11 +13,15 @@
 | `/add`       | Создать напоминание (FSM: сначала дата/время, потом текст)   |
 | `/list`      | Показать активные (будущие) напоминания пользователя         |
 | `/del <ID>`  | Удалить напоминание по ID (только своё)                      |
+| `/repeat`    | Интервал повторов непрочитанных (`/repeat 5`, `/repeat off`) |
 | `/info`      | Описание бота, для чего он, контакт автора                   |
 | `/cancel`    | Прервать текущий ввод                                        |
 
-Фоновая задача каждые 30 секунд достаёт из БД наступившие напоминания,
-шлёт сообщения и помечает запись как выполненную (`is_done = 1`).
+Фоновая задача каждые 30 секунд достаёт из БД наступившие напоминания и
+присылает их в чат с inline-кнопкой **«✅ Прочитал»**. Пока пользователь её
+не нажмёт, бот будет повторять отправку каждые `users.repeat_interval_minutes`
+минут (по умолчанию 5; настраивается командой `/repeat`). После нажатия —
+запись помечается `acknowledged_at_utc` и больше не повторяется.
 
 ## Структура проекта
 
@@ -30,10 +34,12 @@ reminder_bot/
 ├── states.py              # FSM-состояния для /add
 ├── handlers/
 │   ├── __init__.py        # сборка корневого Router
-│   ├── common.py          # /start, /help, /cancel
+│   ├── common.py          # /start, /help, /info, /cancel
 │   ├── add.py             # /add (FSM)
 │   ├── list_reminders.py  # /list
-│   └── delete.py          # /del <ID>
+│   ├── delete.py          # /del <ID>
+│   ├── repeat.py          # /repeat — интервал повторов
+│   └── ack.py             # callback «✅ Прочитал»
 ├── requirements.txt
 ├── .env.example           # шаблон переменных окружения
 ├── .gitignore
@@ -58,7 +64,7 @@ pip install -r requirements.txt
 
 cp .env.example .env
 # откройте .env и впишите BOT_TOKEN от @BotFather
-# при желании поменяйте TZ (по умолчанию Europe/Moscow)
+# при желании поменяйте BOT_TZ (по умолчанию Europe/Moscow)
 
 python bot.py
 ```
@@ -151,7 +157,7 @@ nano .env       # либо используйте редактор Files
 
 ```
 BOT_TOKEN=123456789:AAEexampleAAEexampleAAEexampleAAEexample
-TZ=Europe/Moscow
+BOT_TZ=Europe/Moscow
 ```
 
 Сохраните (`Ctrl+O`, `Enter`, `Ctrl+X` для nano).
@@ -257,7 +263,7 @@ cp ~/reminder_bot/reminders.db ~/reminder_bot/reminders.backup.$(date +%F).db
 |--------------------------------------------------|------------------------------------------------------------------------------------|
 | `RuntimeError: Переменная окружения BOT_TOKEN не задана` | Нет `.env` или он лежит не рядом с `bot.py`. Создайте `~/reminder_bot/.env`.       |
 | `TelegramConflictError: terminated by other getUpdates` | Два инстанса бота параллельно. Остановите лишний (консоль или always-on task).      |
-| Напоминания приходят со сдвигом по времени      | Проверьте `TZ` в `.env`. PythonAnywhere по умолчанию работает в UTC; код это учитывает, но пользователь должен видеть свою TZ. |
+| Напоминания приходят со сдвигом по времени      | Проверьте `BOT_TZ` в `.env`. PythonAnywhere по умолчанию работает в UTC; код это учитывает, но пользователь должен видеть свою TZ. |
 | База дублируется в `~/` или в другом месте      | Проверьте, что `bot.py` запускался из `~/reminder_bot` и что `config.py` не правился: `DB_PATH` строится через `Path(__file__).resolve().parent`. |
 | `ModuleNotFoundError: aiogram`                  | Не активирован venv: `source ~/reminder_bot/venv/bin/activate`.                   |
 
@@ -267,14 +273,14 @@ cp ~/reminder_bot/reminders.db ~/reminder_bot/reminders.backup.$(date +%F).db
 В БД всё хранится в **UTC** (ISO-8601), поэтому смена TZ не ломает существующие
 записи — только меняет, как пользователь видит и вводит время.
 
-Чтобы сменить TZ — отредактируйте `.env`:
+Чтобы сменить часовой пояс — отредактируйте `.env`:
 
 ```
-TZ=UTC
+BOT_TZ=UTC
 # или
-TZ=Asia/Almaty
+BOT_TZ=Asia/Almaty
 # или
-TZ=Europe/Kyiv
+BOT_TZ=Europe/Kyiv
 ```
 
 Полный список значений: <https://en.wikipedia.org/wiki/List_of_tz_database_time_zones>.
