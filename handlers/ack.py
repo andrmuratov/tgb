@@ -15,7 +15,7 @@ import logging
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery
+from aiogram.types import CallbackQuery, Message
 
 from database import acknowledge_reminder
 from scheduler import ACK_CALLBACK_PREFIX
@@ -49,7 +49,9 @@ async def on_ack(callback: CallbackQuery) -> None:
     # Убираем кнопку и подменяем сообщение на «прочитано», чтобы это было
     # видно в истории. edit_text иногда падает (сообщение слишком старое /
     # одинаковое содержимое) — это не критично, просто логируем.
-    if callback.message is not None:
+    # Сообщения старше 48 часов приходят как InaccessibleMessage, у которого
+    # нет ни html_text, ни edit_text — отсюда isinstance-проверка.
+    if isinstance(callback.message, Message):
         original = callback.message.html_text or callback.message.text or ""
         try:
             await callback.message.edit_text(
