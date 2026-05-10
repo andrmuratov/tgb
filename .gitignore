@@ -1,0 +1,24 @@
+# Секреты
+.env
+
+# База данных SQLite
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Логи
+*.log
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
