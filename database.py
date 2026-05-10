@@ -29,6 +29,9 @@ class Reminder(NamedTuple):
     text: str
     last_sent_at_utc: datetime | None
     acknowledged_at_utc: datetime | None
+    # message_id последнего отправленного ботом сообщения — нужен, чтобы на
+    # повторе редактировать старое сообщение, а не слать новое (избегаем спама).
+    last_message_id: int | None
 
 
 class DueReminder(NamedTuple):
@@ -94,7 +97,8 @@ def init_db() -> None:
                 is_done         INTEGER NOT NULL DEFAULT 0,
                 created_at      TEXT    NOT NULL DEFAULT (datetime('now')),
                 last_sent_at_utc      TEXT,
-                acknowledged_at_utc   TEXT
+                acknowledged_at_utc   TEXT,
+                last_message_id       INTEGER
             );
             """
         )
@@ -106,6 +110,7 @@ def init_db() -> None:
         )
         _add_column_if_missing(conn, "reminders", "last_sent_at_utc", "TEXT")
         _add_column_if_missing(conn, "reminders", "acknowledged_at_utc", "TEXT")
+        _add_column_if_missing(conn, "reminders", "last_message_id", "INTEGER")
 
         # Индексы под текущие запросы. CREATE INDEX IF NOT EXISTS — идемпотентно.
         conn.executescript(
@@ -196,7 +201,7 @@ def list_active_reminders(user_id: int) -> list[Reminder]:
         rows = conn.execute(
             """
             SELECT id, user_id, chat_id, remind_at_utc, text,
-                   last_sent_at_utc, acknowledged_at_utc
+                   last_sent_at_utc, acknowledged_at_utc, last_message_id
               FROM reminders
              WHERE user_id = ?
                AND acknowledged_at_utc IS NULL
@@ -234,7 +239,7 @@ def fetch_due_for_send(now_utc: datetime) -> list[DueReminder]:
         rows = conn.execute(
             """
             SELECT r.id, r.user_id, r.chat_id, r.remind_at_utc, r.text,
-                   r.last_sent_at_utc, r.acknowledged_at_utc,
+                   r.last_sent_at_utc, r.acknowledged_at_utc, r.last_message_id,
                    COALESCE(u.repeat_interval_minutes, ?) AS repeat_interval_minutes
               FROM reminders r
               LEFT JOIN users u ON u.user_id = r.user_id
@@ -256,15 +261,36 @@ def fetch_due_for_send(now_utc: datetime) -> list[DueReminder]:
     return result
 
 
-def mark_sent(reminder_id: int, sent_at_utc: datetime) -> None:
-    """Запоминает время последней отправки — нужно для расчёта следующего повтора."""
+def mark_sent(
+    reminder_id: int,
+    sent_at_utc: datetime,
+    *,
+    message_id: int | None = None,
+) -> None:
+    """Запоминает время последней отправки (и опционально — message_id).
+
+    Если message_id передан, перезаписываем его — используется при первой отправке
+    или при fallback'е на send_message, если edit_message_text не удался. Для
+    успешного редактирования поле остаётся тем же — передавать None.
+    """
     assert sent_at_utc.tzinfo is not None, "sent_at_utc должен быть tz-aware"
     iso = sent_at_utc.astimezone(timezone.utc).isoformat()
     with _connect() as conn:
-        conn.execute(
-            "UPDATE reminders SET last_sent_at_utc = ? WHERE id = ?",
-            (iso, reminder_id),
-        )
+        if message_id is None:
+            conn.execute(
+                "UPDATE reminders SET last_sent_at_utc = ? WHERE id = ?",
+                (iso, reminder_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE reminders
+                   SET last_sent_at_utc = ?,
+                       last_message_id  = ?
+                 WHERE id = ?
+                """,
+                (iso, int(message_id), reminder_id),
+            )
 
 
 def acknowledge_reminder(reminder_id: int, user_id: int) -> bool:
@@ -322,6 +348,7 @@ def _row_to_reminder(row: sqlite3.Row) -> Reminder:
     """Превращает sqlite3.Row в типизированный Reminder."""
     remind_at = _parse_utc(row["remind_at_utc"])
     assert remind_at is not None, "remind_at_utc не может быть NULL"
+    last_msg = row["last_message_id"] if "last_message_id" in row.keys() else None
     return Reminder(
         id=int(row["id"]),
         user_id=int(row["user_id"]),
@@ -330,4 +357,5 @@ def _row_to_reminder(row: sqlite3.Row) -> Reminder:
         text=row["text"],
         last_sent_at_utc=_parse_utc(row["last_sent_at_utc"]),
         acknowledged_at_utc=_parse_utc(row["acknowledged_at_utc"]),
+        last_message_id=int(last_msg) if last_msg is not None else None,
     )

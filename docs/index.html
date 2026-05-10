@@ -3,46 +3,158 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Создать напоминание</title>
-    <!-- Официальный SDK Telegram Mini Apps. Подключаем синхронно: tg-объект
-         нужен сразу при загрузке (он отдаёт нам тему/initData). -->
+    <title>Напоминалки</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-    <main class="card">
-        <h1>📝 Новое напоминание</h1>
+    <header class="appbar">
+        <div class="appbar-title" id="appbar-title">Новое напоминание</div>
+        <div class="appbar-sub"  id="appbar-sub">Когда напомнить?</div>
+    </header>
 
-        <form id="form" novalidate>
-            <label class="field">
-                <span class="label">Дата</span>
-                <input id="date" name="date" type="date" required autocomplete="off" />
-            </label>
+    <!-- Контейнер вкладок: внутри — три <section>, переключаются JS'ом. -->
+    <main class="screens">
 
-            <label class="field">
-                <span class="label">Время</span>
-                <input id="time" name="time" type="time" required autocomplete="off" />
-            </label>
+        <!-- ============== СОЗДАТЬ ============== -->
+        <section class="screen" data-screen="create" data-active="true">
 
-            <label class="field">
-                <span class="label">Текст напоминания</span>
-                <textarea id="text" name="text" rows="3" required maxlength="1000"
+            <!-- Календарь -->
+            <div class="card">
+                <div class="card-head">
+                    <button class="icon-btn" id="cal-prev" aria-label="Предыдущий месяц">‹</button>
+                    <div class="card-title" id="cal-title">—</div>
+                    <button class="icon-btn" id="cal-next" aria-label="Следующий месяц">›</button>
+                </div>
+                <div class="cal-weekdays">
+                    <span>пн</span><span>вт</span><span>ср</span>
+                    <span>чт</span><span>пт</span><span>сб</span><span>вс</span>
+                </div>
+                <div class="cal-grid" id="cal-grid"></div>
+            </div>
+
+            <!-- Время -->
+            <div class="card">
+                <div class="card-head">
+                    <div class="card-title">Время</div>
+                    <div class="card-hint" id="time-hint">—</div>
+                </div>
+                <div class="time-display">
+                    <button class="time-cell"   id="t-hour-up"   aria-label="Час +">▲</button>
+                    <button class="time-cell"   id="t-min-up"    aria-label="Минута +">▲</button>
+                    <div class="time-cell time-num" id="t-hour">00</div>
+                    <div class="time-cell time-colon">:</div>
+                    <div class="time-cell time-num" id="t-min">00</div>
+                    <button class="time-cell"   id="t-hour-down" aria-label="Час −">▼</button>
+                    <button class="time-cell"   id="t-min-down"  aria-label="Минута −">▼</button>
+                </div>
+                <div class="chips" id="quick-chips">
+                    <!-- наполняется JS'ом, чтобы быть актуальным «от сейчас» -->
+                </div>
+            </div>
+
+            <!-- Текст -->
+            <div class="card">
+                <div class="card-head">
+                    <div class="card-title">О чём напомнить</div>
+                    <div class="card-hint"><span id="counter">0</span> / 1000</div>
+                </div>
+                <textarea id="text" rows="3" maxlength="1000" autocomplete="off"
                           placeholder="Например, «забрать посылку из пункта выдачи»"></textarea>
-                <span class="counter"><span id="counter">0</span> / 1000</span>
-            </label>
+            </div>
 
             <p id="error" class="error" hidden></p>
 
-            <button id="submit" type="submit" class="primary">Создать</button>
-            <button id="cancel" type="button" class="secondary">Отмена</button>
-        </form>
+            <button id="submit" class="primary">📨 Создать напоминание</button>
+        </section>
 
-        <p class="hint">
-            После создания мини-приложение закроется и в чате появится
-            подтверждение от бота. Дата/время будет интерпретировано
-            в часовом поясе бота.
-        </p>
+        <!-- ============== НАСТРОЙКИ ============== -->
+        <section class="screen" data-screen="settings">
+
+            <div class="card">
+                <div class="card-head">
+                    <div class="card-title">Интервал повторов</div>
+                </div>
+                <p class="card-body-hint">
+                    Если вы не нажмёте «✅ Прочитал» под пришедшим напоминанием,
+                    бот будет повторять его раз в указанное число минут.
+                </p>
+
+                <div class="repeat-row">
+                    <input type="number" id="repeat-input"
+                           min="1" max="1440" step="1" inputmode="numeric"
+                           value="5" />
+                    <span class="repeat-unit">мин</span>
+                </div>
+
+                <div class="chips" id="repeat-chips">
+                    <button type="button" class="chip" data-repeat="1">1 мин</button>
+                    <button type="button" class="chip" data-repeat="5">5 мин</button>
+                    <button type="button" class="chip" data-repeat="10">10 мин</button>
+                    <button type="button" class="chip" data-repeat="30">30 мин</button>
+                    <button type="button" class="chip" data-repeat="60">1 час</button>
+                    <button type="button" class="chip" data-repeat="0">не повторять</button>
+                </div>
+            </div>
+
+            <p id="settings-error" class="error" hidden></p>
+
+            <button id="settings-save" class="primary">💾 Сохранить</button>
+        </section>
+
+        <!-- ============== О БОТЕ ============== -->
+        <section class="screen" data-screen="info">
+            <div class="card">
+                <div class="card-head">
+                    <div class="card-title">Бот «Напоминалки»</div>
+                </div>
+                <p class="info-text">
+                    Простой бот-напоминалка. Скажите ему, о чём и когда напомнить —
+                    в нужный момент он пришлёт сообщение в этот чат. Никаких сторонних
+                    сервисов — всё лежит внутри Telegram.
+                </p>
+                <ul class="info-list">
+                    <li>📅 <b>Создать</b> — выберите дату/время в красивом календаре и текст напоминания.</li>
+                    <li>🔁 <b>Настройки</b> — задайте, как часто бот будет повторять
+                        неподтверждённые напоминания.</li>
+                    <li>✅ <b>Прочитал</b> — кнопка под пришедшим напоминанием, чтобы
+                        бот перестал повторять.</li>
+                    <li>📋 <code>/list</code> и <code>/del &lt;ID&gt;</code> — посмотреть и
+                        удалить напоминания (через чат с ботом).</li>
+                </ul>
+                <p class="info-text">
+                    Сделан как пет-проект. Автор —
+                    <a href="https://t.me/m203ac" target="_blank" rel="noopener">@m203ac</a>.
+                    Нашли баг — напишите в личные сообщения, исправлю.
+                </p>
+            </div>
+        </section>
+
+        <!-- ============== УСПЕХ (overlay) ============== -->
+        <div class="success" id="success" hidden>
+            <div class="success-tick">
+                <svg viewBox="0 0 64 64" aria-hidden="true">
+                    <circle cx="32" cy="32" r="28" class="circle" />
+                    <path d="M18 33 l10 10 l18 -20" class="check" />
+                </svg>
+            </div>
+            <div class="success-title" id="success-title">Готово</div>
+            <div class="success-sub"   id="success-sub">Закрываю…</div>
+        </div>
     </main>
+
+    <!-- Нижняя навигация. Telegram-стиль: тяжёлый bar внизу. -->
+    <nav class="tabbar">
+        <button class="tab" data-target="create" aria-label="Создать">
+            <span class="tab-ico">📅</span><span class="tab-lbl">Создать</span>
+        </button>
+        <button class="tab" data-target="settings" aria-label="Настройки">
+            <span class="tab-ico">⚙️</span><span class="tab-lbl">Настройки</span>
+        </button>
+        <button class="tab" data-target="info" aria-label="О боте">
+            <span class="tab-ico">ℹ️</span><span class="tab-lbl">О боте</span>
+        </button>
+    </nav>
 
     <script src="./app.js"></script>
 </body>

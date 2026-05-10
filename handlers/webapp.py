@@ -6,6 +6,10 @@ Telegram Mini App: команда /app + обработчик присылаем
 делает Telegram.WebApp.sendData(json), бот принимает это как обычное
 сообщение с message.web_app_data.
 
+Поддерживаемые kind у payload (поле в верхнеуровневом JSON):
+- "add_reminder"         — создать напоминание (date, time, text)
+- "set_repeat_interval"  — изменить интервал повторов (minutes)
+
 Если оператор не настроил WEBAPP_URL — /app отвечает «не настроено», а
 обработчик web_app_data всё равно остаётся (на случай, если в чате
 осталась старая клавиатура с кнопкой).
@@ -17,6 +21,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from html import escape
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -28,14 +33,52 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from config import DATETIME_FORMAT, TZ, WEBAPP_URL
-from database import add_reminder, upsert_user
+from config import (
+    DATETIME_FORMAT,
+    MAX_REPEAT_MINUTES,
+    MIN_REPEAT_MINUTES,
+    TZ,
+    WEBAPP_URL,
+)
+from database import (
+    add_reminder,
+    get_repeat_interval,
+    set_repeat_interval,
+    upsert_user,
+)
 
 router = Router(name="webapp")
 logger = logging.getLogger(__name__)
 
 
 MAX_TEXT_LEN = 1000  # синхронно с handlers/add.py
+
+
+def _build_webapp_url(user_id: int) -> str | None:
+    """Добавляет к WEBAPP_URL ?repeat=N, чтобы мини-апка предзаполнила настройку."""
+    if not WEBAPP_URL:
+        return None
+    try:
+        repeat = get_repeat_interval(user_id)
+    except Exception:
+        logger.exception("Не удалось получить repeat_interval для %s", user_id)
+        return WEBAPP_URL
+
+    parts = urlsplit(WEBAPP_URL)
+    # Сохраняем уже существующие параметры (если оператор их прописал в .env),
+    # но перезаписываем repeat — он у нас источник правды.
+    existing = []
+    if parts.query:
+        for chunk in parts.query.split("&"):
+            if not chunk:
+                continue
+            key = chunk.split("=", 1)[0]
+            if key == "repeat":
+                continue
+            existing.append(chunk)
+    existing.append(urlencode({"repeat": repeat}))
+    new_query = "&".join(existing)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, parts.fragment))
 
 
 @router.message(Command("app"))
@@ -45,7 +88,8 @@ async def cmd_app(message: Message) -> None:
         return
     upsert_user(message.from_user.id, message.from_user.username)
 
-    if not WEBAPP_URL:
+    url = _build_webapp_url(message.from_user.id)
+    if url is None:
         await message.answer(
             "Мини-приложение пока не настроено оператором бота.\n"
             "Создавайте напоминания командой /add."
@@ -57,7 +101,7 @@ async def cmd_app(message: Message) -> None:
             [
                 KeyboardButton(
                     text="📝 Создать через мини-приложение",
-                    web_app=WebAppInfo(url=WEBAPP_URL),
+                    web_app=WebAppInfo(url=url),
                 )
             ]
         ],
@@ -74,31 +118,46 @@ async def cmd_app(message: Message) -> None:
     )
 
 
-@router.message(F.web_app_data)
-async def on_web_app_data(message: Message) -> None:
-    """Обрабатывает payload из Telegram.WebApp.sendData()."""
-    if message.from_user is None or message.web_app_data is None:
+async def _handle_set_repeat_interval(message: Message, payload: dict) -> None:
+    """Обрабатывает payload из настроек мини-апки."""
+    if message.from_user is None:
         return
-
-    raw = message.web_app_data.data
-    upsert_user(message.from_user.id, message.from_user.username)
-
+    minutes = payload.get("minutes")
     try:
-        payload = json.loads(raw)
+        minutes_int = int(minutes)
     except (TypeError, ValueError):
-        logger.warning("Невалидный JSON из web_app_data: %r", raw[:200])
         await message.answer(
-            "Не понял данные из мини-приложения. Попробуйте ещё раз или /add.",
+            "Неверный интервал из мини-приложения.",
             reply_markup=ReplyKeyboardRemove(),
         )
         return
 
-    if not isinstance(payload, dict) or payload.get("kind") != "add_reminder":
+    if minutes_int != 0 and not (MIN_REPEAT_MINUTES <= minutes_int <= MAX_REPEAT_MINUTES):
         await message.answer(
-            "Неизвестный тип данных из мини-приложения. Возможно, обновилась "
-            "версия — обновите страницу.",
+            f"Интервал должен быть 0 (выключено) или от {MIN_REPEAT_MINUTES} "
+            f"до {MAX_REPEAT_MINUTES} минут.",
             reply_markup=ReplyKeyboardRemove(),
         )
+        return
+
+    set_repeat_interval(message.from_user.id, minutes_int)
+    if minutes_int == 0:
+        await message.answer(
+            "Готово ✅ Повторы выключены — буду присылать напоминание один раз.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+    else:
+        await message.answer(
+            f"Готово ✅ Интервал повторов: <b>{minutes_int} мин</b>.\n"
+            "Если не нажмёте «✅ Прочитал», бот будет редактировать то же сообщение "
+            "до подтверждения.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+
+
+async def _handle_add_reminder(message: Message, payload: dict) -> None:
+    """Обрабатывает создание напоминания из мини-апки (kind=add_reminder)."""
+    if message.from_user is None:
         return
 
     date = str(payload.get("date") or "").strip()
@@ -153,3 +212,42 @@ async def on_web_app_data(message: Message) -> None:
         "Посмотреть все: /list",
         reply_markup=ReplyKeyboardRemove(),
     )
+
+
+@router.message(F.web_app_data)
+async def on_web_app_data(message: Message) -> None:
+    """Обрабатывает payload из Telegram.WebApp.sendData()."""
+    if message.from_user is None or message.web_app_data is None:
+        return
+
+    raw = message.web_app_data.data
+    upsert_user(message.from_user.id, message.from_user.username)
+
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning("Невалидный JSON из web_app_data: %r", raw[:200])
+        await message.answer(
+            "Не понял данные из мини-приложения. Попробуйте ещё раз или /add.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return
+
+    if not isinstance(payload, dict):
+        await message.answer(
+            "Неизвестный формат данных из мини-приложения.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return
+
+    kind = payload.get("kind")
+    if kind == "add_reminder":
+        await _handle_add_reminder(message, payload)
+    elif kind == "set_repeat_interval":
+        await _handle_set_repeat_interval(message, payload)
+    else:
+        await message.answer(
+            "Неизвестный тип данных из мини-приложения. Возможно, обновилась "
+            "версия — обновите страницу.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
